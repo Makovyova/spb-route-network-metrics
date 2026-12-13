@@ -186,7 +186,7 @@ def _select_pairs(
                             continue
                         if not _can_reach(first, first_stop, destination, direction_adjacency):
                             continue
-                        candidate_plan = (second, first, first_stop, second_stop, walk)
+                        candidate_plan = (second, first, second_stop, first_stop, walk)
                         if best_transfer_plan is None or (
                             candidate_plan[4], candidate_plan[0], candidate_plan[1]
                         ) < (
