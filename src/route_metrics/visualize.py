@@ -74,13 +74,20 @@ def render_stop_metric_map(results_dir: str) -> None:
         and row["policy"] == "template_once"
         and row["window"] == "morning"
     ]
+    
     points = []
     for row in metric_rows:
         stop = stops.get(row["stop_id"])
-        if stop:
-            points.append((row, float(stop["longitude"]), float(stop["latitude"])))
+        wait = row.get("expected_wait_seconds", "")
+        if stop and wait not in {"", None}:
+            points.append((
+                row,
+                float(stop["longitude"]),
+                float(stop["latitude"]),
+            ))
     if not points:
         return
+    
     min_lon, max_lon = min(p[1] for p in points), max(p[1] for p in points)
     min_lat, max_lat = min(p[2] for p in points), max(p[2] for p in points)
     expected_waits = [float(p[0]["expected_wait_seconds"]) for p in points]
