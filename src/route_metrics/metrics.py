@@ -394,9 +394,75 @@ def analyze_feed(feed_path: str, output_dir: str, districts_path: str | None = N
     for first, second in route_graph_edges:
         degrees[first] += 1
         degrees[second] += 1
+        
     route_node_rows = [{
         "route_id": route_id,
         "direction_id": direction,
         "stop_count": len(direction_stops[(route_id, direction)]),
         "transfer_degree": degrees[(route_id, direction)],
-    } for route
+    } for route_id, direction in sorted(direction_labels)]
+    _write_csv(out / "route_graph_nodes.csv", route_node_rows)
+
+    served_stops = {
+        stop_id for stop_id, routes_at_stop in stop_routes.items()
+        if routes_at_stop
+    }
+    stop_graph_summary = _graph_summary(
+        served_stops,
+        [(row["from_stop_id"], row["to_stop_id"]) for row in edge_rows],
+    )
+    (out / "stop_graph_metrics.json").write_text(
+        json.dumps(stop_graph_summary, ensure_ascii=False, indent=2) + "\n",
+        encoding="utf-8",
+    )
+
+    district_stop_rows = []
+    district_route_rows = []
+    selected_stops = {
+        stop_id for stop_id, district in stop_districts.items()
+        if district
+    }
+
+    for row in stop_rows:
+        district = stop_districts.get(row["stop_id"], "")
+        if district:
+            district_stop_rows.append({**row, "district": district})
+
+    for row in route_rows:
+        served_districts = sorted({
+            stop_districts[stop_id]
+            for stop_id in route_stops[row["route_id"]]
+            if stop_districts.get(stop_id)
+        })
+        if served_districts:
+            district_route_rows.append({
+                **row,
+                "districts": ";".join(served_districts),
+            })
+
+    _write_csv(out / "district_stop_metrics.csv", district_stop_rows)
+    _write_csv(out / "district_route_metrics.csv", district_route_rows)
+
+    summary["stops_in_selected_districts"] = len(selected_stops)
+    summary["routes_in_selected_districts"] = len(district_route_rows)
+
+    summary.update(analyze_daily_schedules(
+        feed_path,
+        str(out),
+        stop_districts,
+        boardable_stop_ids,
+    ))
+    write_calendar_policy_comparison(feed_path, str(out))
+    summary.update(analyze_transfers(feed_path, str(out)))
+    render_results(str(out))
+    return summary
+
+
+def _optional_time(value: str) -> int | None:
+    try:
+        return parse_gtfs_time(value) if value else None
+    except ValueError:
+        return None
+
+
+    
