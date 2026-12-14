@@ -1,0 +1,8 @@
+{
+  "nodes": 8770,
+  "edges": 11180,
+  "weak_components": 7,
+  "largest_component_nodes": 6398,
+  "mean_shortest_path_within_component": 35.961,
+  "maximum_degree": 12
+}

@@ -1,0 +1,5 @@
+date,policy,active_services,active_trips,active_routes
+2026-08-13,strict_GTFS,0,0,0
+2026-08-13,swap_reversed_dates,478,70166,478
+2026-08-16,strict_GTFS,0,0,0
+2026-08-16,swap_reversed_dates,459,53533,459
