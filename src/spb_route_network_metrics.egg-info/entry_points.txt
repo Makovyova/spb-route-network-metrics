@@ -1,0 +1,2 @@
+[console_scripts]
+route-metrics = route_metrics.cli:main

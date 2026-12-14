@@ -1,0 +1,18 @@
+{
+  "table_rows": {
+    "calendar.txt": 1009,
+    "calendar_dates.txt": 319466,
+    "frequencies.txt": 109527,
+    "routes.txt": 547,
+    "stop_times.txt": 3545742,
+    "stops.txt": 8770,
+    "transfers.txt": 0,
+    "trips.txt": 128824
+  },
+  "errors": {},
+  "warnings": {
+    "calendar.reversed_date_range": 1009,
+    "frequencies.exact_times_0": 109527,
+    "transfers.optional_table_absent": 1
+  }
+}
