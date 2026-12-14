@@ -17,11 +17,9 @@ GTFS. Вариант команды 4: Невский, Красногварде�
 Поместите архив в `data/ru-spb-feed.zip` (он намеренно исключён из Git):
 
 ```sh
-mkdir -p data
-curl -L --fail \
-  https://github.com/deevroman/ru-gtfs/releases/download/latest/ru-spb-feed.zip \
-  -o data/ru-spb-feed.zip
-sha256sum data/ru-spb-feed.zip
+New-Item -ItemType Directory -Force data
+curl.exe -L --fail "https://github.com/deevroman/ru-gtfs/releases/download/latest/ru-spb-feed.zip" -o "data/ru-spb-feed.zip"
+Get-FileHash .\data\ru-spb-feed.zip -Algorithm SHA256
 ```
 
 Границы трёх районов уже включены в `data/spb_team4_districts.geojson`
