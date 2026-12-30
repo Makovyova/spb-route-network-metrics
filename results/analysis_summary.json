@@ -1,0 +1,19 @@
+{
+  "routes": 548,
+  "stops_with_coordinates": 8795,
+  "stops_served": 8795,
+  "transfer_stops": 6065,
+  "edges": 11194,
+  "route_direction_nodes": 322,
+  "route_graph_edges": 9622,
+  "stops_in_selected_districts": 1553,
+  "routes_in_selected_districts": 170,
+  "route_window_rows": 35421,
+  "selected_route_count": 5,
+  "selected_stop_count": 9,
+  "route_graph_components": 1,
+  "route_graph_mean_transfers": 2.891,
+  "route_graph_diameter": 7,
+  "itinerary_pairs": 5,
+  "itinerary_profile_rows": 2160
+}

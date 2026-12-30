@@ -2,12 +2,13 @@ from __future__ import annotations
 
 import csv
 import io
+import math
 import sqlite3
 import tempfile
 import zipfile
 from collections import Counter
-from dataclasses import dataclass
-from typing import Iterator
+from dataclasses import dataclass, field
+from typing import Any, Iterator
 
 
 REQUIRED_TABLES = ("routes.txt", "trips.txt", "stops.txt", "stop_times.txt")
@@ -46,16 +47,20 @@ class Audit:
     table_rows: dict[str, int]
     errors: Counter[str]
     warnings: Counter[str]
+    diagnostics: dict[str, Any] = field(default_factory=dict)
 
     def as_dict(self) -> dict[str, object]:
         return {
             "table_rows": dict(sorted(self.table_rows.items())),
             "errors": dict(sorted(self.errors.items())),
             "warnings": dict(sorted(self.warnings.items())),
+            "diagnostics": dict(sorted(self.diagnostics.items())),
         }
 
 
 def read_stops(archive: zipfile.ZipFile, audit: Audit) -> dict[str, Stop]:
+    from .cleaning import is_non_boarding_stop_name
+
     result: dict[str, Stop] = {}
     seen: set[str] = set()
     count = 0
@@ -77,6 +82,12 @@ def read_stops(archive: zipfile.ZipFile, audit: Audit) -> dict[str, Stop]:
         if not (-90 <= lat <= 90 and -180 <= lon <= 180):
             audit.errors["stops.invalid_coordinates"] += 1
             continue
+        if abs(lat) < 1.0 and abs(lon) < 1.0:
+            audit.warnings["stops.near_zero_coordinates"] += 1
+        location_type = row.get("location_type", "").strip()
+        stop_name = row.get("stop_name", "")
+        if location_type in {"", "0"} and is_non_boarding_stop_name(stop_name):
+            audit.warnings["stops.non_boarding_terminal_stop"] += 1
         result[stop_id] = Stop(stop_id, row.get("stop_name", ""), lat, lon)
     audit.table_rows["stops.txt"] = count
     return result
@@ -106,18 +117,24 @@ def audit_feed(path: str) -> tuple[Audit, dict[str, Stop]]:
         audit.table_rows["routes.txt"] = route_count
 
         trip_to_route: dict[str, str] = {}
+        trip_meta: dict[str, tuple[str, str, str]] = {}
         trip_count = 0
         for row in iter_table(archive, "trips.txt"):
             trip_count += 1
             trip_id, route_id = row.get("trip_id", "").strip(), row.get("route_id", "").strip()
+            service_id = row.get("service_id", "").strip()
+            direction_id = row.get("direction_id", "").strip()
             if not trip_id:
                 audit.errors["trips.missing_trip_id"] += 1
             elif trip_id in trip_to_route:
                 audit.errors["trips.duplicate_trip_id"] += 1
             if route_id not in route_ids:
                 audit.errors["trips.unknown_route_id"] += 1
+            if not direction_id:
+                audit.warnings["trips.blank_direction_id"] += 1
             if trip_id:
                 trip_to_route[trip_id] = route_id
+                trip_meta[trip_id] = (service_id, route_id, direction_id)
         audit.table_rows["trips.txt"] = trip_count
 
         service_ids: set[str] = set()
@@ -145,8 +162,13 @@ def audit_feed(path: str) -> tuple[Audit, dict[str, Stop]]:
 
         if "frequencies.txt" in names:
             frequency_count = 0
+            freq_trip_ids: set[str] = set()
+            estimated_expanded_trips = 0
             for row in iter_table(archive, "frequencies.txt"):
                 frequency_count += 1
+                tid = row.get("trip_id", "").strip()
+                if tid in trip_to_route:
+                    freq_trip_ids.add(tid)
                 exact_times = row.get("exact_times", "").strip()
                 audit.warnings[f"frequencies.exact_times_{exact_times or 'blank'}"] += 1
                 try:
@@ -155,9 +177,19 @@ def audit_feed(path: str) -> tuple[Audit, dict[str, Stop]]:
                     end = parse_gtfs_time(row.get("end_time", ""))
                     if headway <= 0 or end <= start:
                         audit.errors["frequencies.invalid_interval"] += 1
+                    else:
+                        estimated_expanded_trips += math.ceil((end - start) / headway)
                 except ValueError:
                     audit.errors["frequencies.invalid_interval"] += 1
             audit.table_rows["frequencies.txt"] = frequency_count
+            if freq_trip_ids:
+                audit.diagnostics["frequencies_unique_trips_referenced"] = len(freq_trip_ids)
+                audit.diagnostics["frequencies_estimated_expanded_trips"] = estimated_expanded_trips
+                audit.diagnostics["frequencies_trip_expansion_ratio"] = round(
+                        estimated_expanded_trips / max(1, len(freq_trip_ids)), 2
+                )
+                if estimated_expanded_trips > 5 * max(1, trip_count):
+                    audit.warnings["frequencies.implausible_trip_expansion_over_5x"] += len(freq_trip_ids)
         if "transfers.txt" in names:
             audit.table_rows["transfers.txt"] = sum(1 for _ in iter_table(archive, "transfers.txt"))
         else:
@@ -175,6 +207,11 @@ def audit_feed(path: str) -> tuple[Audit, dict[str, Stop]]:
                 "CREATE TABLE stop_time_order (trip_id TEXT, sequence INTEGER, "
                 "arrival INTEGER, departure INTEGER)"
             )
+            connection.execute(
+                "CREATE TABLE departure_events ("
+                "service_id TEXT, route_id TEXT, direction_id TEXT, "
+                "stop_id TEXT, departure INTEGER)"
+            )
             for row in iter_table(archive, "stop_times.txt"):
                 stop_time_count += 1
                 trip_id = row.get("trip_id", "").strip()
@@ -189,6 +226,8 @@ def audit_feed(path: str) -> tuple[Audit, dict[str, Stop]]:
                 except ValueError:
                     audit.errors["stop_times.invalid_stop_sequence"] += 1
                     continue
+                if sequence < 0:
+                    audit.errors["stop_times.negative_stop_sequence"] += 1
                 inserted = connection.execute(
                     "INSERT OR IGNORE INTO seen_trip_sequences VALUES (?, ?)",
                     (trip_id, sequence),
@@ -211,6 +250,13 @@ def audit_feed(path: str) -> tuple[Audit, dict[str, Stop]]:
                     "INSERT INTO stop_time_order VALUES (?, ?, ?, ?)",
                     (trip_id, sequence, parsed["arrival_time"], parsed["departure_time"]),
                 )
+                eff_dep = parsed["departure_time"] if parsed["departure_time"] is not None else parsed["arrival_time"]
+                if trip_id in trip_meta and eff_dep is not None:
+                    service_id, route_id, direction_id = trip_meta[trip_id]
+                    connection.execute(
+                            "INSERT INTO departure_events VALUES (?, ?, ?, ?, ?)",
+                            (service_id, route_id, direction_id, stop_id, eff_dep),
+                    )
             non_monotonic = connection.execute(
                 "SELECT COUNT(*) FROM ("
                 "SELECT arrival, departure, "
@@ -222,6 +268,16 @@ def audit_feed(path: str) -> tuple[Audit, dict[str, Stop]]:
             ).fetchone()[0]
             if non_monotonic:
                 audit.warnings["stop_times.non_monotonic_time_rows"] += non_monotonic
+            dup_groups, dup_extra_rows = connection.execute(
+                    "SELECT COUNT(*), COALESCE(SUM(cnt - 1), 0) FROM ("
+                    "SELECT COUNT(*) AS cnt FROM departure_events "
+                    "GROUP BY service_id, route_id, direction_id, stop_id, departure "
+                    "HAVING COUNT(*) > 1)"
+            ).fetchone()
+            if dup_extra_rows:
+                audit.warnings["stop_times.same_route_duplicate_departure_rows"] += dup_extra_rows
+                audit.diagnostics["same_route_duplicate_departure_groups"] = dup_groups
+                audit.diagnostics["same_route_duplicate_extra_rows"] = dup_extra_rows
             connection.close()
         audit.table_rows["stop_times.txt"] = stop_time_count
         if not stops:

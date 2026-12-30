@@ -10,11 +10,12 @@ from collections import defaultdict
 from pathlib import Path
 from typing import Any
 
-from .gtfs import Stop, iter_table, parse_gtfs_time
+from .cleaning import clean_departure_time, parse_stop_sequence
+from .gtfs import Stop, iter_table
 from .schedule import ANALYSIS_DATES, active_services
 
 
-DEPARTURE_TIMES = range(7 * 3600, 19 * 3600, 30 * 60)
+DEPARTURE_TIMES = range(7 * 3600, 19 * 3600, 5 * 60)
 TRANSFER_BUFFERS = (3, 5, 7)
 
 
@@ -161,9 +162,12 @@ def _select_pairs(
                 direction for direction in origin_directions & destination_directions
                 if _can_reach(direction, origin, destination, direction_adjacency)
             )
+            direct_set = set(direct)
             best_transfer_plan = None
             for (first, second), locations in transfer_locations.items():
                 if first in origin_directions and second in destination_directions:
+                    if first in direct_set or second in direct_set:
+                        continue
                     for first_stop, second_stop, walk in locations:
                         if first_stop == origin or second_stop == destination:
                             continue
@@ -179,6 +183,8 @@ def _select_pairs(
                         ):
                             best_transfer_plan = candidate_plan
                 if second in origin_directions and first in destination_directions:
+                    if second in direct_set or first in direct_set:
+                        continue
                     for first_stop, second_stop, walk in locations:
                         if second_stop == origin or first_stop == destination:
                             continue
@@ -240,6 +246,13 @@ def _select_pairs(
         local = [pair for pair in candidates if pair["origin_district"] == district]
         internal = [pair for pair in local if not pair["destination_outside_variant"]]
         add_first(internal or local)
+    if not any(pair["transfer_plan"][4] > 0 for pair in selected):
+        walking_pairs = [pair for pair in candidates if pair["transfer_plan"][4] > 0]
+        if walking_pairs and len(selected) >= 5:
+            removed = selected.pop()
+            used_pairs.discard((removed["origin_stop_id"], removed["destination_stop_id"]))
+            used_origins.discard(removed["origin_stop_id"])
+        add_first(walking_pairs)
     if not any(pair["destination_outside_variant"] for pair in selected):
         outside = [pair for pair in candidates if pair["destination_outside_variant"]]
         if not add_first(outside):
@@ -328,14 +341,17 @@ def _best_transfer(
     for first_departure, first_arrival in first_options:
         if first_departure < requested:
             continue
-        minimum_change = max(buffer_seconds, walking_seconds)
+        minimum_change = walking_seconds + buffer_seconds
         index = bisect_left(departures, first_arrival + minimum_change)
         if index >= len(second):
             continue
         second_arrival, best_index = suffix_best[index]
         second_departure = second[best_index][0]
         candidate = (second_arrival, first_arrival, second_departure)
-        if best_result is None or candidate[0] < best_result[0]:
+        if best_result is None or candidate[0] < best_result[0] or (
+            candidate[0] == best_result[0]
+            and (candidate[2] - candidate[1]) < (best_result[2] - best_result[1])
+        ):
             best_result = candidate
     return best_result
 
@@ -399,16 +415,12 @@ def analyze_transfers(feed_path: str, results_dir: str) -> dict[str, int]:
             connection.executemany(
                 "INSERT INTO stop_times VALUES (?, ?, ?, ?, ?)",
                 (
-                    (
-                        row.get("trip_id", ""),
-                        int(row.get("stop_sequence", "-1") or -1),
-                        row.get("stop_id", ""),
-                        _optional_time(row.get("arrival_time", "")),
-                        _optional_time(row.get("departure_time", "")),
-                    )
+                    (trip_id, seq, row.get("stop_id", "").strip(),
+                     clean_departure_time(row.get("arrival_time")),
+                     clean_departure_time(row.get("departure_time")))
                     for row in iter_table(archive, "stop_times.txt")
-                    if row.get("trip_id") in trip_info
-                    and (row.get("stop_sequence", "") or "").isdigit()
+                    if (trip_id := row.get("trip_id", "").strip()) in trip_info
+                    and (seq := parse_stop_sequence(row.get("stop_sequence"))) is not None
                 ),
             )
             connection.execute("CREATE INDEX selected_trip_order ON stop_times (trip_id, sequence)")
@@ -494,6 +506,10 @@ def analyze_transfers(feed_path: str, results_dir: str) -> dict[str, int]:
             ]
             direct = [float(row["direct_travel_min"]) for row in rows if row["direct_travel_min"] != ""]
             transfers = [float(row["transfer_travel_min"]) for row in rows if row["transfer_travel_min"] != ""]
+            t_waits = [float(row["actual_transfer_wait_min"]) for row in rows if row["actual_transfer_wait_min"] != ""]
+            s_direct = sorted(direct)
+            s_transfers = sorted(transfers)
+            p90 = s_transfers[min(len(s_transfers) - 1, int(0.9 * len(s_transfers)))] if s_transfers else ""
             wins = sum(
                 float(row["transfer_travel_min"]) < float(row["direct_travel_min"])
                 for row in rows if row["transfer_travel_min"] != "" and row["direct_travel_min"] != ""
@@ -505,15 +521,12 @@ def analyze_transfers(feed_path: str, results_dir: str) -> dict[str, int]:
                 "transfer_buffer_min": buffer_min,
                 "reachable_transfer_departure_share": round(len(transfers) / max(1, len(rows)), 3),
                 "mean_direct_travel_min": round(sum(direct) / len(direct), 2) if direct else "",
+                "median_direct_travel_min": round(s_direct[len(s_direct) // 2], 2) if s_direct else "",
                 "mean_transfer_travel_min": round(sum(transfers) / len(transfers), 2) if transfers else "",
+                "median_transfer_travel_min": round(s_transfers[len(s_transfers) // 2], 2) if s_transfers else "",
+                "p90_transfer_travel_min": round(p90, 2) if p90 != "" else "",
+                "mean_actual_transfer_wait_min": round(sum(t_waits) / len(t_waits), 2) if t_waits else "",
                 "transfer_faster_than_direct_count": wins,
             })
     _write_csv(root / "transfer_sensitivity.csv", sensitivity_rows)
     return {"itinerary_pairs": len(pair_rows), "itinerary_profile_rows": len(profile_rows)}
-
-
-def _optional_time(value: str) -> int | None:
-    try:
-        return parse_gtfs_time(value) if value else None
-    except ValueError:
-        return None

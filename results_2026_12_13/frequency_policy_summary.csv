@@ -1,0 +1,9 @@
+date,policy,window,stop_route_direction_departures,represented_route_stop_groups,mean_group_expected_wait_seconds
+2026-08-13,frequency_headway_model,evening,1322671,4426,434.21
+2026-08-13,frequency_headway_model,morning,1493559,4412,377.33
+2026-08-13,template_once,evening,60733,4405,505.21
+2026-08-13,template_once,morning,64805,4412,481.03
+2026-08-16,frequency_headway_model,evening,833981,4388,572.87
+2026-08-16,frequency_headway_model,morning,572526,4395,609.72
+2026-08-16,template_once,evening,49052,4388,602.13
+2026-08-16,template_once,morning,41311,4395,678.92

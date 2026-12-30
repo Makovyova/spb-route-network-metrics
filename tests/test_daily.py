@@ -4,8 +4,12 @@ import unittest
 import zipfile
 from pathlib import Path
 
-from route_metrics.daily import analyze_daily_schedules, gap_statistics, metric_property_checks
-
+from route_metrics.daily import (
+    analyze_daily_schedules,
+    gap_statistics,
+    metric_property_checks,
+    synthetic_schedule_checks,
+)
 
 class DailyScheduleTests(unittest.TestCase):
     def test_gap_metrics_distinguish_regular_from_bunched_service(self):
@@ -15,10 +19,15 @@ class DailyScheduleTests(unittest.TestCase):
         self.assertGreater(bunched["headway_cv"], regular["headway_cv"])
         self.assertGreater(bunched["expected_wait_seconds"], regular["expected_wait_seconds"])
 
+    def test_synthetic_schedules_match_predeclared_values(self):
+        rows = synthetic_schedule_checks()
+        self.assertEqual(len(rows), 5)
+        self.assertTrue(all(row["exact_match"] for row in rows), rows)
+
     def test_metric_properties_and_counterexample_are_recorded(self):
         checks = metric_property_checks()
         self.assertTrue(all(row["passed_or_counterexample"] == "passed" for row in checks))
-        self.assertEqual(len(checks), 3)
+        self.assertEqual(len(checks), 6)
 
     def test_frequency_headway_model_expands_template_trips(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -49,6 +58,8 @@ class DailyScheduleTests(unittest.TestCase):
             )
             with (out / "route_window_metrics.csv").open(newline="", encoding="utf-8") as source:
                 rows = list(csv.DictReader(source))
+            with (out / "frequency_policy_summary.csv").open(newline="", encoding="utf-8") as source:
+                fps_rows = list(csv.DictReader(source))
         expanded = next(
             row for row in rows
             if row["date"] == "2026-08-13"
@@ -59,6 +70,8 @@ class DailyScheduleTests(unittest.TestCase):
         self.assertEqual(int(expanded["departure_count"]), 2)
         self.assertEqual(float(expanded["mean_headway_seconds"]), 1800)
         self.assertEqual(result["selected_route_count"], 1)
+        self.assertTrue(all(r["policy"] in {"template_once", "frequency_headway_model"} for r in fps_rows))
+        self.assertTrue(all(r["window"] in {"morning", "evening"} for r in fps_rows))
 
     def test_selected_routes_and_stops_use_explicit_stop_times(self):
         with tempfile.TemporaryDirectory() as temp:

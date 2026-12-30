@@ -5,3 +5,4 @@ __pycache__/
 data/*.zip
 data/*.sqlite
 data/output/
+build/

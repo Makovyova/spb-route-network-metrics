@@ -1,0 +1,28 @@
+{
+  "table_rows": {
+    "calendar.txt": 1009,
+    "calendar_dates.txt": 319466,
+    "frequencies.txt": 109527,
+    "routes.txt": 547,
+    "stop_times.txt": 3545742,
+    "stops.txt": 8770,
+    "transfers.txt": 0,
+    "trips.txt": 128824
+  },
+  "errors": {},
+  "warnings": {
+    "calendar.reversed_date_range": 1009,
+    "frequencies.exact_times_0": 109527,
+    "frequencies.implausible_trip_expansion_over_5x": 109527,
+    "stop_times.same_route_duplicate_departure_rows": 1116,
+    "stops.non_boarding_terminal_stop": 122,
+    "transfers.optional_table_absent": 1
+  },
+  "diagnostics": {
+    "frequencies_estimated_expanded_trips": 2764602,
+    "frequencies_trip_expansion_ratio": 25.24,
+    "frequencies_unique_trips_referenced": 109527,
+    "same_route_duplicate_departure_groups": 1116,
+    "same_route_duplicate_extra_rows": 1116
+  }
+}

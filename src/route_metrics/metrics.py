@@ -10,8 +10,10 @@ from collections import defaultdict
 from pathlib import Path
 from typing import Any
 
-from .gtfs import Stop, iter_table, parse_gtfs_time
+from .cleaning import clean_departure_time, is_boardable_stop, parse_stop_sequence
+from .gtfs import Stop, iter_table
 from .daily import analyze_daily_schedules
+from .graph_analysis import analyze_route_graph
 from .schedule import write_calendar_policy_comparison
 from .transfers import analyze_transfers
 from .visualize import render_results
@@ -111,10 +113,13 @@ def _graph_summary(nodes: set[Any], edges: list[tuple[Any, Any]]) -> dict[str, A
     return {
         "nodes": len(adjacency),
         "edges": len(edges),
+        "directed_edges": len(edges),
+        "undirected_unique_edges": sum(len(v) for v in adjacency.values()) // 2,
         "weak_components": len(components),
         "largest_component_nodes": max((len(component) for component in components), default=0),
         "mean_shortest_path_within_component": round(sum(distances) / len(distances), 3)
         if distances else None,
+        "undirected_note": "components, degree, and shortest paths computed on undirected projection",
         "maximum_degree": max((len(values) for values in adjacency.values()), default=0),
     }
 
@@ -132,9 +137,7 @@ def analyze_feed(feed_path: str, output_dir: str, districts_path: str | None = N
                     float(row["stop_lat"]), float(row["stop_lon"]),
                 )
                 stops[row["stop_id"]] = stop
-                location_type = row.get("location_type", "").strip()
-                name = stop.name.casefold()
-                if location_type in {"", "0"} and "посадки и высадки нет" not in name:
+                if is_boardable_stop(stop.name, row.get("location_type", "")):
                     boardable_stop_ids.add(stop.stop_id)
             except (KeyError, ValueError):
                 continue
@@ -184,15 +187,11 @@ def analyze_feed(feed_path: str, output_dir: str, districts_path: str | None = N
             connection.executemany(
                 "INSERT INTO stop_times VALUES (?, ?, ?, ?, ?)",
                 (
-                    (
-                        row.get("trip_id", ""),
-                        int(row.get("stop_sequence", "-1") or -1),
-                        row.get("stop_id", ""),
-                        _optional_time(row.get("arrival_time", "")),
-                        _optional_time(row.get("departure_time", "")),
-                    )
+                    (row.get("trip_id", "").strip(), seq, row.get("stop_id", "").strip(),
+                     clean_departure_time(row.get("arrival_time")),
+                     clean_departure_time(row.get("departure_time")))
                     for row in iter_table(archive, "stop_times.txt")
-                    if (row.get("stop_sequence", "") or "").lstrip("-").isdigit()
+                    if (seq := parse_stop_sequence(row.get("stop_sequence"))) is not None
                 ),
             )
             connection.execute("CREATE INDEX stop_times_order ON stop_times (trip_id, sequence)")
@@ -252,6 +251,16 @@ def analyze_feed(feed_path: str, output_dir: str, districts_path: str | None = N
     route_rows = []
     for route_id, route in routes.items():
         length = route_length[route_id]
+        raw_mode = (route.get("route_desc") or route.get("transport_type") or "").strip().casefold()
+        rtype = route.get("route_type", "").strip()
+        if raw_mode == "trolley" or rtype == "800":
+            mode = "trolley"
+        elif raw_mode == "tram" or rtype == "0":
+            mode = "tram"
+        elif raw_mode == "bus" or rtype == "3":
+            mode = "bus"
+        else:
+            mode = raw_mode or rtype or "other"
         route_rows.append({
             "route_id": route_id,
             "short_name": route.get("route_short_name", ""),
@@ -259,6 +268,7 @@ def analyze_feed(feed_path: str, output_dir: str, districts_path: str | None = N
             "route_type": route.get("route_type", ""),
             "unique_stops": len(route_stops[route_id]),
             "trip_count": route_trip_count[route_id],
+            "transport_mode": mode,
             "mean_trip_length_km": round(length / route_trip_count[route_id], 3)
             if route_trip_count[route_id] else "",
             "mean_detour_ratio": round(route_detour_sum[route_id] / route_detour_count[route_id], 3)
@@ -452,17 +462,20 @@ def analyze_feed(feed_path: str, output_dir: str, districts_path: str | None = N
         stop_districts,
         boardable_stop_ids,
     ))
-    write_calendar_policy_comparison(feed_path, str(out))
+    wait_by_date: dict[str, float] = {}
+    fps_path = out / "frequency_policy_summary.csv"
+    if fps_path.exists():
+        per_date: dict[str, list[float]] = defaultdict(list)
+        with fps_path.open(encoding="utf-8-sig", newline="") as src:
+            for r in csv.DictReader(src):
+                if r.get("policy") == "template_once" and r.get("mean_group_expected_wait_seconds"):
+                    per_date[r["date"]].append(float(r["mean_group_expected_wait_seconds"]))
+        wait_by_date = {d: round(sum(vals) / len(vals), 2) for d, vals in per_date.items() if vals}
+    write_calendar_policy_comparison(feed_path, str(out), wait_by_date=wait_by_date)
+    summary.update(analyze_route_graph(str(out)))
     summary.update(analyze_transfers(feed_path, str(out)))
-    render_results(str(out))
+    render_results(str(out), districts_path, feed_path)
+    (out / "analysis_summary.json").write_text(
+        json.dumps(summary, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
+    )
     return summary
-
-
-def _optional_time(value: str) -> int | None:
-    try:
-        return parse_gtfs_time(value) if value else None
-    except ValueError:
-        return None
-
-
-    

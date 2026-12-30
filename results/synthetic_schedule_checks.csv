@@ -1,0 +1,6 @@
+level,schedule_name,departures_sec,expected_mean_headway_s,got_mean_headway_s,expected_cv,got_cv,expected_wait_s,got_wait_s,expected_excess_wait_s,got_excess_wait_s,expected_max_gap_s,got_max_gap_s,exact_match
+route,regular_10min,0;600;1200;1800,600.0,600.0,0.0,0.0,300.0,300.0,0.0,0.0,600,600,True
+route,bunched_pairs,0;60;1740;1800,600.0,600.0,1.273,1.273,786.0,786.0,486.0,486.0,1680,1680,True
+route,one_large_gap,0;300;600;900;2700;3000,600.0,600.0,1.0,1.0,600.0,600.0,300.0,300.0,1800,1800,True
+stop_multi_route,two_routes_in_phase,0;60;600;660;1200;1260;1800,300.0,300.0,0.8,0.8,246.0,246.0,96.0,96.0,540,540,True
+stop_multi_route,two_routes_coordinated,0;300;600;900;1200;1500;1800,300.0,300.0,0.0,0.0,150.0,150.0,0.0,0.0,300,300,True
