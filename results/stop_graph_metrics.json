@@ -1,8 +1,11 @@
 {
-  "nodes": 8770,
-  "edges": 11180,
+  "nodes": 8795,
+  "edges": 11203,
+  "directed_edges": 11203,
+  "undirected_unique_edges": 11194,
   "weak_components": 7,
-  "largest_component_nodes": 6398,
-  "mean_shortest_path_within_component": 35.961,
+  "largest_component_nodes": 6393,
+  "mean_shortest_path_within_component": 35.951,
+  "undirected_note": "components, degree, and shortest paths computed on undirected projection",
   "maximum_degree": 12
 }

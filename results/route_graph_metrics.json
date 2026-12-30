@@ -1,0 +1,42 @@
+{
+  "nodes": 322,
+  "edges": 9622,
+  "components": 1,
+  "largest_component_nodes": 322,
+  "isolated_nodes": 0,
+  "mean_degree": 59.76,
+  "maximum_degree": 175,
+  "ordered_reachable_pairs": 103362,
+  "mean_shortest_path": 2.891,
+  "diameter": 7,
+  "distance_distribution_pairs": {
+    "1": 9622,
+    "2": 18025,
+    "3": 5341,
+    "4": 8039,
+    "5": 8467,
+    "6": 2067,
+    "7": 120
+  },
+  "city_center_connectivity": {
+    "center_bbox": [
+      59.92,
+      59.955,
+      30.28,
+      30.365
+    ],
+    "center_stops_in_bbox": 358,
+    "direct_center_directions": 51,
+    "reachable_within_team4_graph": 322,
+    "unreachable_within_team4_graph": 0,
+    "mean_transfers_to_center_direction": 1.919,
+    "transfers_to_center_histogram": {
+      "0": 51,
+      "1": 118,
+      "2": 58,
+      "3": 11,
+      "4": 69,
+      "5": 15
+    }
+  }
+}

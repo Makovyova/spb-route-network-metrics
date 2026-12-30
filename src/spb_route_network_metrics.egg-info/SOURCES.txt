@@ -2,8 +2,10 @@ README.md
 pyproject.toml
 src/route_metrics/__init__.py
 src/route_metrics/__main__.py
+src/route_metrics/cleaning.py
 src/route_metrics/cli.py
 src/route_metrics/daily.py
+src/route_metrics/graph_analysis.py
 src/route_metrics/gtfs.py
 src/route_metrics/metrics.py
 src/route_metrics/schedule.py
@@ -14,7 +16,9 @@ src/spb_route_network_metrics.egg-info/SOURCES.txt
 src/spb_route_network_metrics.egg-info/dependency_links.txt
 src/spb_route_network_metrics.egg-info/entry_points.txt
 src/spb_route_network_metrics.egg-info/top_level.txt
+tests/test_cleaning.py
 tests/test_daily.py
+tests/test_graph_analysis.py
 tests/test_gtfs.py
 tests/test_metrics.py
 tests/test_schedule.py

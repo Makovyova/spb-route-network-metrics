@@ -9,7 +9,8 @@ from collections import defaultdict
 from pathlib import Path
 from typing import Any
 
-from .gtfs import iter_table, parse_gtfs_time
+from .cleaning import clean_departure_time, parse_stop_sequence
+from .gtfs import iter_table
 from .schedule import ANALYSIS_DATES, active_services
 
 
@@ -28,32 +29,81 @@ def gap_statistics(departures: list[int]) -> dict[str, float | int | None]:
             "mean_headway_seconds": None,
             "headway_cv": None,
             "expected_wait_seconds": None,
+            "excess_wait_seconds": None,
+            "max_gap_seconds": None,
             "duplicate_departure_count": 0,
             "near_coincident_gap_count": 0,
         }
     mean = sum(gaps) / len(gaps)
     variance = sum((gap - mean) ** 2 for gap in gaps) / len(gaps)
+    expected_wait = sum(gap * gap for gap in gaps) / (2 * sum(gaps)) if sum(gaps) else None
     return {
         "departure_count": len(ordered),
         "mean_headway_seconds": round(mean, 2),
         "headway_cv": round(math.sqrt(variance) / mean, 3) if mean else None,
-        "expected_wait_seconds": round(
-            sum(gap * gap for gap in gaps) / (2 * sum(gaps)), 2
-        ) if sum(gaps) else None,
+        "expected_wait_seconds": round(expected_wait, 2) if expected_wait is not None else None,
+        "excess_wait_seconds": round(expected_wait - mean / 2, 2) if expected_wait is not None else None,
+        "max_gap_seconds": max(gaps),
         "duplicate_departure_count": duplicate_count,
         "near_coincident_gap_count": near_coincident_count,
     }
+
+def synthetic_schedule_checks() -> list[dict[str, Any]]:
+    """Pre-declared expected values vs computed values for Tasks 3 & 4."""
+    cases = [
+        ("route", "regular_10min", [0, 600, 1200, 1800], 600.0, 0.0, 300.0, 0.0, 600),
+        ("route", "bunched_pairs", [0, 60, 1740, 1800], 600.0, 1.273, 786.0, 486.0, 1680),
+        ("route", "one_large_gap", [0, 300, 600, 900, 2700, 3000], 600.0, 1.0, 600.0, 300.0, 1800),
+        ("stop_multi_route", "two_routes_in_phase", [0, 60, 600, 660, 1200, 1260, 1800], 300.0, 0.8, 246.0, 96.0, 540),
+        ("stop_multi_route", "two_routes_coordinated", [0, 300, 600, 900, 1200, 1500, 1800], 300.0, 0.0, 150.0, 0.0, 300),
+    ]
+    rows = []
+    for level, name, deps, exp_mean, exp_cv, exp_wait, exp_excess, exp_max in cases:
+        got = gap_statistics(deps)
+        matched = (
+            got["mean_headway_seconds"] == exp_mean
+            and got["headway_cv"] == exp_cv
+            and got["expected_wait_seconds"] == exp_wait
+            and got["excess_wait_seconds"] == exp_excess
+            and got["max_gap_seconds"] == exp_max
+        )
+        rows.append({
+            "level": level,
+            "schedule_name": name,
+            "departures_sec": ";".join(str(x) for x in deps),
+            "expected_mean_headway_s": exp_mean,
+            "got_mean_headway_s": got["mean_headway_seconds"],
+            "expected_cv": exp_cv,
+            "got_cv": got["headway_cv"],
+            "expected_wait_s": exp_wait,
+            "got_wait_s": got["expected_wait_seconds"],
+            "expected_excess_wait_s": exp_excess,
+            "got_excess_wait_s": got["excess_wait_seconds"],
+            "expected_max_gap_s": exp_max,
+            "got_max_gap_s": got["max_gap_seconds"],
+            "exact_match": matched,
+        })
+    return rows
+
 
 
 def metric_property_checks() -> list[dict[str, str]]:
     regular = [0, 600, 1200, 1800]
     with_added_departure = [0, 300, 600, 1200, 1800]
     with_duplicate = [0, 600, 600, 1200, 1800]
+    with_late_outlier = [0, 600, 1200, 1800, 3600]
+    by_id_a = {"r1": regular}
+    by_id_b = {"route_renamed_999": regular}
     checks = [
         (
             "Показатель не зависит от порядка входных отправлений",
             gap_statistics(regular) == gap_statistics(list(reversed(regular))),
             "Перемешать те же четыре отправления",
+        ),
+        (
+            "Показатель не зависит от переименования route_id/stop_id",
+            gap_statistics(next(iter(by_id_a.values()))) == gap_statistics(next(iter(by_id_b.values()))),
+            "Переименовать идентификатор при тех же временах отправления",
         ),
         (
             "Добавление отправления внутри интервала не повышает ожидаемое ожидание",
@@ -66,6 +116,18 @@ def metric_property_checks() -> list[dict[str, str]]:
             gap_statistics(with_duplicate)["expected_wait_seconds"]
             == gap_statistics(regular)["expected_wait_seconds"],
             "Контрпример: совпавшее отправление даёт нулевой интервал, но не снижает ожидание",
+        ),
+        (
+            "Повтор одного времени ухудшает коэффициент вариации интервалов (headway_cv)",
+            gap_statistics(with_duplicate)["headway_cv"]
+            > gap_statistics(regular)["headway_cv"],
+            "Контрпример: CV вырастает с 0.0 до 0.577 при дублирующемся отправлении",
+        ),
+        (
+            "Добавление рейса вне диапазона [min, max] может повысить interior expected_wait",
+            gap_statistics(with_late_outlier)["expected_wait_seconds"]
+            > gap_statistics(regular)["expected_wait_seconds"],
+            "Контрпример границы окна: +3600 с повышает ожидание с 300 с до 600 с",
         ),
     ]
     return [{
@@ -84,8 +146,10 @@ def _read_frequencies(archive: zipfile.ZipFile, trip_ids: set[str]) -> dict[str,
         if trip_id not in trip_ids:
             continue
         try:
-            start = parse_gtfs_time(row["start_time"])
-            end = parse_gtfs_time(row["end_time"])
+            start = clean_departure_time(row["start_time"])
+            end = clean_departure_time(row["end_time"])
+            if start is None or end is None:
+                continue
             headway = int(row["headway_secs"])
         except (KeyError, ValueError):
             continue
@@ -198,15 +262,11 @@ def analyze_daily_schedules(
                 connection.executemany(
                     "INSERT INTO stop_times VALUES (?, ?, ?, ?)",
                     (
-                        (
-                            row.get("trip_id", ""),
-                            int(row.get("stop_sequence", "-1") or -1),
-                            row.get("stop_id", ""),
-                            _optional_gtfs_time(row.get("departure_time") or row.get("arrival_time", "")),
-                        )
+                        (trip_id, seq, row.get("stop_id", "").strip(),
+                         clean_departure_time(row.get("departure_time"), row.get("arrival_time")))
                         for row in iter_table(archive, "stop_times.txt")
-                        if row.get("trip_id") in trip_info
-                        and (row.get("stop_sequence", "") or "").isdigit()
+                        if (trip_id := row.get("trip_id", "").strip()) in trip_info
+                        and (seq := parse_stop_sequence(row.get("stop_sequence"))) is not None
                     ),
                 )
                 connection.execute("CREATE INDEX active_trip_order ON stop_times (trip_id, sequence)")
@@ -255,7 +315,7 @@ def analyze_daily_schedules(
     for row in metric_rows:
         if row["policy"] == "template_once":
             stop_totals[(row["district"], row["stop_id"])] += row["departure_count"]
-        policy_totals[(row["date"], row["window"], row["policy"])].append(row)
+        policy_totals[(row["date"], row["policy"], row["window"])].append(row)
     selected_stop_ids: set[str] = set()
     for district in sorted({value for value in stop_districts.values() if value}):
         district_stops = sorted(
@@ -282,6 +342,34 @@ def analyze_daily_schedules(
         out / "selected_route_metrics.csv",
         [row for row in metric_rows if row["route_id"] in selected_routes],
     )
+    route_summary_groups: dict[tuple[str, str, str, str, str], list[dict[str, Any]]] = defaultdict(list)
+    for row in metric_rows:
+        if row["route_id"] in selected_routes and row["policy"] == "template_once":
+            route_summary_groups[
+                (row["date"], row["day_type"], row["window"], row["route_id"], row["direction_id"])
+            ].append(row)
+    route_summary_rows = []
+    for (date, day_type, window, route_id, direction_id), grp in sorted(route_summary_groups.items()):
+        waits = [r["expected_wait_seconds"] for r in grp if r["expected_wait_seconds"] is not None]
+        headways = [r["mean_headway_seconds"] for r in grp if r["mean_headway_seconds"] is not None]
+        cvs = [r["headway_cv"] for r in grp if r["headway_cv"] is not None]
+        excess = [r["excess_wait_seconds"] for r in grp if r["excess_wait_seconds"] is not None]
+        max_gaps = [r["max_gap_seconds"] for r in grp if r["max_gap_seconds"] is not None]
+        deps = sorted(r["departure_count"] for r in grp)
+        route_summary_rows.append({
+            "date": date, "day_type": day_type, "window": window,
+            "route_id": route_id, "direction_id": direction_id,
+            "stop_count": len(grp),
+            "total_departures": sum(deps),
+            "median_departures_per_stop": deps[len(deps) // 2],
+            "mean_headway_seconds": round(sum(headways) / len(headways), 2) if headways else "",
+            "mean_headway_cv": round(sum(cvs) / len(cvs), 3) if cvs else "",
+            "mean_expected_wait_seconds": round(sum(waits) / len(waits), 2) if waits else "",
+            "mean_excess_wait_seconds": round(sum(excess) / len(excess), 2) if excess else "",
+            "max_gap_seconds": max(max_gaps) if max_gaps else "",
+            "duplicate_departure_count": sum(r["duplicate_departure_count"] for r in grp),
+        })
+    _write_rows(out / "selected_route_summary.csv", route_summary_rows)
     _write_rows(
         out / "route_metrics_at_selected_stops.csv",
         [row for row in metric_rows if row["stop_id"] in selected_stop_ids],
@@ -325,6 +413,7 @@ def analyze_daily_schedules(
         })
     _write_rows(out / "frequency_policy_summary.csv", stop_rows)
     _write_rows(out / "metric_property_checks.csv", metric_property_checks())
+    _write_rows(out / "synthetic_schedule_checks.csv", synthetic_schedule_checks())
     baseline_groups: dict[tuple[str, str, str, str, str, str], list[dict[str, Any]]] = defaultdict(list)
     for row in metric_rows:
         if row["policy"] == "template_once":
@@ -345,21 +434,24 @@ def analyze_daily_schedules(
         wait_order = sorted(subset, key=lambda row: (
             row["expected_wait_seconds"] is None,
             row["expected_wait_seconds"] if row["expected_wait_seconds"] is not None else float("inf"),
+            row["route_id"], row["direction_id"], row["stop_id"],
         ))
         for rank, row in enumerate(frequency_order, 1):
             row["frequency_rank"] = rank
         for rank, row in enumerate(wait_order, 1):
             row["expected_wait_rank"] = rank
     _write_rows(out / "route_quality_vs_frequency.csv", baseline_rows)
+    diffs = [
+        {**row, "rank_diff": row["frequency_rank"] - row["expected_wait_rank"],
+         "abs_rank_diff": abs(row["frequency_rank"] - row["expected_wait_rank"])}
+        for row in baseline_rows
+        if row["date"] == ANALYSIS_DATES[0] and row["window"] == "morning"
+        and row["expected_wait_seconds"] is not None
+    ]
+    diffs.sort(key=lambda r: (-r["abs_rank_diff"], r["route_id"], r["stop_id"]))
+    _write_rows(out / "route_quality_vs_frequency_top_diffs.csv", diffs[:25])
     return {
         "route_window_rows": len(metric_rows),
         "selected_route_count": len(selected_routes),
         "selected_stop_count": len(selected_stop_ids),
     }
-
-
-def _optional_gtfs_time(value: str) -> int | None:
-    try:
-        return parse_gtfs_time(value) if value else None
-    except ValueError:
-        return None
